@@ -1,0 +1,22 @@
+# Required Build and Host-Side Verification Commands
+# (If using an extracted Bootlin toolchain not already on PATH, prepend its bin/ directory to PATH first.)
+
+if [ -z "${CROSS_COMPILE:-}" ]; then
+    if command -v aarch64-linux-gcc >/dev/null 2>&1; then
+        export CROSS_COMPILE=aarch64-linux-
+    else
+        export CROSS_COMPILE=aarch64-linux-gnu-
+    fi
+fi
+"${CROSS_COMPILE}gcc" --version
+make clean
+make
+file hello libmessage.so
+"${CROSS_COMPILE}readelf" -d hello | grep -E 'NEEDED|RPATH|RUNPATH'
+"${CROSS_COMPILE}readelf" -d libmessage.so | grep -E 'NEEDED|SONAME'
+"${CROSS_COMPILE}readelf" -sW hello | grep -E 'main|print_message'
+"${CROSS_COMPILE}readelf" -sW libmessage.so | grep -E 'print_message|puts|printf'
+
+# Optional ARM64 Hardware Execution Commands (not for host or automated verifier)
+# Run after copying hello and libmessage.so into the same directory on an ARM64 Linux target:
+# ./hello
