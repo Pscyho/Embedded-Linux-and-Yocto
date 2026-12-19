@@ -1,0 +1,65 @@
+# Part 1 — Clone, Configure, Build, and Verify U-Boot v2024.10 for Raspberry Pi 4 (ARM64)
+
+mkdir -p uboot-work/boot-files
+cd uboot-work
+git clone --depth=1 --branch v2024.10 https://source.denx.de/u-boot/u-boot.git
+cd u-boot
+
+if [ -z "${CROSS_COMPILE:-}" ]; then
+    if command -v aarch64-linux-gcc >/dev/null 2>&1; then
+        export CROSS_COMPILE=aarch64-linux-
+    else
+        export CROSS_COMPILE=aarch64-linux-gnu-
+    fi
+fi
+export ARCH=arm
+
+make O=build rpi_arm64_defconfig
+scripts/config --file build/.config --disable TOOLS_KWBIMAGE --disable TOOLS_LIBCRYPTO --disable TOOLS_MKEFICAPSULE
+make O=build olddefconfig
+make O=build -j"$(nproc)"
+
+cp build/u-boot.bin ../boot-files/
+cp "$(find build -name 'bcm2711-rpi-4-b.dtb' | head -n 1)" ../boot-files/
+file build/u-boot ../boot-files/u-boot.bin ../boot-files/bcm2711-rpi-4-b.dtb
+"${CROSS_COMPILE}readelf" -h build/u-boot | grep -E 'Class|Machine'
+
+# Part 2 — Fetch Raspberry Pi 4 Firmware Blobs and Create config.txt
+
+cd ..
+git clone --depth=1 --single-branch --filter=blob:none --sparse https://github.com/raspberrypi/firmware.git
+git -C firmware sparse-checkout set --no-cone boot/start4.elf boot/fixup4.dat boot/overlays/disable-bt.dtbo
+
+mkdir -p boot-files/overlays
+cp firmware/boot/start4.elf firmware/boot/fixup4.dat boot-files/
+cp firmware/boot/overlays/disable-bt.dtbo boot-files/overlays/
+
+cat << 'CFG' > boot-files/config.txt
+enable_uart=1
+arm_64bit=1
+kernel=u-boot.bin
+dtoverlay=disable-bt
+CFG
+
+# Part 2 (Host Verification) — Build and Populate an MBR + FAT32 Boot Disk Image
+
+dd if=/dev/zero of=rpi4-boot.img bs=1M count=256 status=progress
+parted -s rpi4-boot.img mklabel msdos
+parted -s rpi4-boot.img mkpart primary fat32 1MiB 100%
+parted -s rpi4-boot.img set 1 boot on
+parted -s rpi4-boot.img set 1 lba on
+
+LOOP_DEV=$(sudo losetup --partscan --show -f rpi4-boot.img)
+sudo mkfs.vfat -F 32 -n BOOT "${LOOP_DEV}p1"
+sudo mkdir -p /mnt/rpi-boot
+sudo mount "${LOOP_DEV}p1" /mnt/rpi-boot
+sudo cp -r boot-files/* /mnt/rpi-boot/
+ls -la /mnt/rpi-boot /mnt/rpi-boot/overlays
+sync
+sudo umount /mnt/rpi-boot
+sudo losetup -d "$LOOP_DEV"
+
+# Optional Hardware Bring-Up Commands (Raspberry Pi 4 + 3.3V USB-to-TTL Serial Adapter)
+# Flash rpi4-boot.img (or format a physical SD card as MBR + FAT32 and copy boot-files/*),
+# insert into the Raspberry Pi 4, wire GND/TX/RX to Pins 6/8/10, and open serial at 115200 8N1:
+# sudo picocom -b 115200 /dev/ttyUSB0
